@@ -4,8 +4,8 @@
  */
 
 export const SUPABASE_CONFIG = {
-  url: "https://omdcwdwdcgjsxldycima.supabase.co",
-  anonKey: "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Im9tZGN3ZHdkY2dqc3hsZHljaW1hIiwicm9sZSI6ImFub24iLCJpYXQiOjE3Nzg3NzkxMDEsImV4cCI6MjA5NDM1NTEwMX0.InNTIU-8pIV5fRooxN2Ve0M8XZhm56vRGgc4624RXSQ"
+  url: "https://jhvxjbllpywbbmkdrvzk.supabase.co",
+  anonKey: "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImpodnhqYmxscHl3YmJta2RydnprIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTY4MTM1MjIsImV4cCI6MjExMjM4OTUyMn0.kMjLcR-mqUbBmh38zNqU8y1tFjsLBtZRSNURgn01iCA"
 };
 
 // Initialize Supabase client using global window.supabase (loaded from CDN in index.html)

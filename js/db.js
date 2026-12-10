@@ -237,31 +237,47 @@ class EPSDatabase {
         localStorage.setItem(DB_KEYS.EVALUATIONS, JSON.stringify(this.evaluations));
       }
 
-      // 4. Fetch Baremes (Official Ministerial Reference Scales)
+      // 4. Fetch Baremes (Official Ministerial Reference Scales + Teacher Custom Scales)
       const { data: barData, error: barErr } = await sb
         .from('baremes')
         .select('*');
 
       if (!barErr && barData && barData.length > 0) {
-        const fetchedOfficialBaremes = barData
+        const fetchedBaremes = barData
           .filter(b => !b.discipline.toLowerCase().includes("haies") && b.discipline !== "Course 60m / 80m")
-          .map(row => ({
-            id: row.id,
-            discipline: this.normalizeDisciplineName(row.discipline),
-            engin: row.engin || null,
-            classe: row.classe,
-            genre: row.genre,
-            type: row.type || 'distance',
-            grille: row.grille || [],
-            isOfficial: true,
-            professeurId: null,
-            nom: row.nom || `Barème Officiel — ${row.discipline}${row.engin ? ' (' + row.engin + ')' : ''} (${row.classe} ${row.genre})`,
-            createdAt: row.created_at || new Date().toISOString()
-          }));
+          .map(row => {
+            const isOfficial = row.is_official !== false && !row.professeur_id;
+            return {
+              id: row.id,
+              discipline: this.normalizeDisciplineName(row.discipline),
+              engin: row.engin || null,
+              classe: row.classe,
+              genre: row.genre,
+              type: row.type || 'distance',
+              grille: row.grille || [],
+              isOfficial: isOfficial,
+              professeurId: isOfficial ? null : (row.professeur_id || this.currentProfesseurId),
+              nom: row.nom || (isOfficial
+                ? `Barème Officiel — ${row.discipline}${row.engin ? ' (' + row.engin + ')' : ''} (${row.classe} ${row.genre})`
+                : 'Mon barème personnalisé'),
+              createdAt: row.created_at || new Date().toISOString()
+            };
+          });
 
-        // Preserve existing custom teacher scales
-        const localCustomBaremes = this.baremes.filter(b => b.isOfficial === false && b.professeurId);
-        this.baremes = [...fetchedOfficialBaremes, ...localCustomBaremes];
+        const fetchedOfficialBaremes = fetchedBaremes.filter(b => b.isOfficial);
+        const fetchedCustomBaremes = fetchedBaremes.filter(b => !b.isOfficial);
+
+        // Preserve any unsynced local custom scales while preferring cloud custom scales
+        const localCustomBaremes = this.baremes.filter(b =>
+          b.isOfficial === false &&
+          b.professeurId &&
+          !fetchedCustomBaremes.some(fc => fc.id === b.id)
+        );
+        const baseOfficial = fetchedOfficialBaremes.length > 0
+          ? fetchedOfficialBaremes
+          : this.baremes.filter(b => b.isOfficial !== false);
+
+        this.baremes = [...baseOfficial, ...fetchedCustomBaremes, ...localCustomBaremes];
         localStorage.setItem(DB_KEYS.BAREMES, JSON.stringify(this.baremes));
       }
 
@@ -613,7 +629,11 @@ class EPSDatabase {
         await sb.from('classes').insert({
           id: newClass.id,
           nom: newClass.nom,
-          ordre: 10
+          niveau: newClass.niveau,
+          ordre: newClass.ordre || 10,
+          annee_scolaire: newClass.anneeScolaire || '2026-2027',
+          description: newClass.description || '',
+          professeur_id: newClass.professeurId
         });
       } catch (e) {
         console.warn("Supabase insert classe notice:", e);
@@ -651,7 +671,10 @@ class EPSDatabase {
     if (sb) {
       try {
         await sb.from('classes').update({
-          nom: this.classes[idx].nom
+          nom: this.classes[idx].nom,
+          niveau: this.classes[idx].niveau,
+          annee_scolaire: this.classes[idx].anneeScolaire || '2026-2027',
+          description: this.classes[idx].description || ''
         }).eq('id', id);
       } catch (e) {
         console.warn("Supabase update classe notice:", e);
@@ -744,7 +767,10 @@ class EPSDatabase {
           nom: eleve.nom,
           prenom: eleve.prenom,
           classe: eleve.classe,
-          genre: eleve.genre
+          classe_id: eleve.classeId || null,
+          genre: eleve.genre,
+          matricule: eleve.matricule || '',
+          professeur_id: eleve.professeurId
         });
       } catch (e) {
         console.warn("Supabase insert eleve notice:", e);
@@ -904,7 +930,9 @@ class EPSDatabase {
           nom: this.eleves[idx].nom,
           prenom: this.eleves[idx].prenom,
           classe: this.eleves[idx].classe,
-          genre: this.eleves[idx].genre
+          classe_id: this.eleves[idx].classeId || null,
+          genre: this.eleves[idx].genre,
+          matricule: this.eleves[idx].matricule || ''
         }).eq('id', id);
       } catch (e) {
         console.warn("Supabase update eleve notice:", e);
@@ -1227,6 +1255,27 @@ class EPSDatabase {
     }
 
     this.saveLocalAll();
+
+    const sb = SupabaseManager.getClient();
+    if (sb) {
+      try {
+        await sb.from('baremes').upsert({
+          id: customBareme.id,
+          discipline: customBareme.discipline,
+          engin: customBareme.engin || null,
+          classe: customBareme.classe,
+          genre: customBareme.genre,
+          type: customBareme.type || 'distance',
+          grille: customBareme.grille || [],
+          is_official: false,
+          professeur_id: customBareme.professeurId,
+          nom: customBareme.nom
+        });
+      } catch (e) {
+        console.warn("Supabase upsert custom bareme notice:", e);
+      }
+    }
+
     return customBareme;
   }
 
@@ -1259,6 +1308,25 @@ class EPSDatabase {
 
     this.baremes.push(cloned);
     this.saveLocalAll();
+
+    const sb = SupabaseManager.getClient();
+    if (sb) {
+      Promise.resolve(
+        sb.from('baremes').insert({
+          id: cloned.id,
+          discipline: cloned.discipline,
+          engin: cloned.engin || null,
+          classe: cloned.classe,
+          genre: cloned.genre,
+          type: cloned.type || 'distance',
+          grille: cloned.grille || [],
+          is_official: false,
+          professeur_id: cloned.professeurId,
+          nom: cloned.nom
+        })
+      ).catch(e => console.warn("Supabase duplicate custom bareme notice:", e));
+    }
+
     return cloned;
   }
 
@@ -1281,6 +1349,14 @@ class EPSDatabase {
 
     this.baremes.splice(idx, 1);
     this.saveLocalAll();
+
+    const sb = SupabaseManager.getClient();
+    if (sb) {
+      Promise.resolve(
+        sb.from('baremes').delete().eq('id', baremeId)
+      ).catch(e => console.warn("Supabase delete custom bareme notice:", e));
+    }
+
     return true;
   }
 
@@ -1379,10 +1455,12 @@ class EPSDatabase {
           discipline: evaluation.discipline,
           engin: evaluation.engin || null,
           classe: evaluation.classe,
+          classe_id: evaluation.classeId || null,
           genre: evaluation.genre,
           distance: evaluation.distance,
           note: evaluation.note,
-          evaluation_date: evaluation.date
+          evaluation_date: evaluation.date,
+          professeur_id: evaluation.professeurId
         });
       } catch (e) {
         console.warn("Supabase insert evaluation notice:", e);

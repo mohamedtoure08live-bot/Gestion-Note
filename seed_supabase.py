@@ -1,13 +1,15 @@
+import os
 import json
 import urllib.request
 import urllib.error
 
-SUPABASE_URL = "https://omdcwdwdcgjsxldycima.supabase.co"
-ANON_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Im9tZGN3ZHdkY2dqc3hsZHljaW1hIiwicm9sZSI6ImFub24iLCJpYXQiOjE3Nzg3NzkxMDEsImV4cCI6MjA5NDM1NTEwMX0.InNTIU-8pIV5fRooxN2Ve0M8XZhm56vRGgc4624RXSQ"
+SUPABASE_URL = "https://jhvxjbllpywbbmkdrvzk.supabase.co"
+ANON_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImpodnhqYmxscHl3YmJta2RydnprIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTY4MTM1MjIsImV4cCI6MjExMjM4OTUyMn0.kMjLcR-mqUbBmh38zNqU8y1tFjsLBtZRSNURgn01iCA"
+API_KEY = os.environ.get("SUPABASE_SERVICE_ROLE_KEY") or ANON_KEY
 
 headers = {
-    "apikey": ANON_KEY,
-    "Authorization": f"Bearer {ANON_KEY}",
+    "apikey": API_KEY,
+    "Authorization": f"Bearer {API_KEY}",
     "Content-Type": "application/json",
     "Prefer": "resolution=merge-duplicates"
 }
