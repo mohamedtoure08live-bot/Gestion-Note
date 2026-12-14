@@ -73,6 +73,10 @@ async function runTeacherSpaceTests() {
   await AuthManager.logout();
   assert(AuthManager.isAuthenticated() === false, "Déconnexion effective");
 
+  // Confirmer l'OTP du professeur A avant connexion
+  const pendingA = AuthManager.getPendingVerification("i.kone.eps@lyceemoderne.ci");
+  if (pendingA) await AuthManager.verifyOtp("i.kone.eps@lyceemoderne.ci", pendingA._testCode);
+
   const loggedUser = await AuthManager.login("i.kone.eps@lyceemoderne.ci", "SecretPassword123!");
   assert(loggedUser && loggedUser.id === teacherA.id, "Connexion réussie avec e-mail et mot de passe");
   assert(AuthManager.isAuthenticated() === true, "Session professeur marquée authentifiée");
@@ -91,6 +95,9 @@ async function runTeacherSpaceTests() {
     password: "PasswordProfB456!",
     etablissement: "Collège Moderne de Bouaké"
   });
+  const pendingB = AuthManager.getPendingVerification("f.bamba.eps@college.ci");
+  if (pendingB) await AuthManager.verifyOtp("f.bamba.eps@college.ci", pendingB._testCode);
+  await AuthManager.login("i.kone.eps@lyceemoderne.ci", "SecretPassword123!");
 
   // Professeur A crée une classe privée
   db.setCurrentProfesseur(teacherA.id);

@@ -462,7 +462,7 @@ function setupAuthInteractions(container) {
           const btnToOtp = container.querySelector('#btn-login-to-otp');
           if (btnToOtp) {
             btnToOtp.addEventListener('click', () => {
-              openOtpVerification(err.email);
+              openOtpVerification(err.email, null, true);
             });
           }
         } else {
@@ -595,9 +595,13 @@ function setupAuthInteractions(container) {
 
     setFieldError('email', null);
     try {
-      const exists = await AuthManager.checkEmailExists(formatCheck.cleanEmail);
-      if (exists) {
-        if (dupBox) dupBox.style.display = 'block';
+      const accountStatus = await AuthManager.checkAccountStatus(formatCheck.cleanEmail);
+      if (accountStatus.exists) {
+        if (accountStatus.status === 'profile_without_auth' || accountStatus.status === 'auth_without_profile' || accountStatus.status === 'exists_unconfirmed') {
+          setFieldError('email', accountStatus.message);
+        } else if (dupBox) {
+          dupBox.style.display = 'block';
+        }
         regEmail.classList.add('is-invalid');
       } else {
         if (dupBox) dupBox.style.display = 'none';
@@ -778,7 +782,7 @@ function setupAuthInteractions(container) {
     }, 1000);
   }
 
-  function openOtpVerification(email, maskedEmail = null) {
+  function openOtpVerification(email, maskedEmail = null, allowImmediateResend = false) {
     currentOtpEmail = (email || '').trim().toLowerCase();
     hideOtpAlert();
 
@@ -797,7 +801,15 @@ function setupAuthInteractions(container) {
     if (submitBtn) submitBtn.disabled = true;
 
     startOtpValidityTimer(600); // 10 minutes de validité
-    startResendCooldown(60);     // 60s cooldown de renvoi anti-abus
+    if (allowImmediateResend) {
+      const resendBtn = container.querySelector('#btn-otp-resend');
+      const resendLabel = container.querySelector('#btn-otp-resend-label');
+      if (otpResendCooldownTimer) clearInterval(otpResendCooldownTimer);
+      if (resendBtn) resendBtn.disabled = false;
+      if (resendLabel) resendLabel.textContent = "Renvoyer un nouveau code";
+    } else {
+      startResendCooldown(60); // 60s cooldown de renvoi anti-abus
+    }
 
     switchPanel('otp');
 

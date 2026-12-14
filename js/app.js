@@ -172,6 +172,22 @@ class App {
     let routeKey = rawHash;
     if (!appRoutes[routeKey]) routeKey = 'dashboard';
 
+    // Bloquer l'accès aux vues protégées si le compte enseignant actif n'a pas confirmé son e-mail
+    const activeUser = AuthManager.getCurrentUser();
+    const isProtectedAppRoute = !['auth', 'login', 'register', 'reset-password'].includes(routeKey);
+    if (
+      isProtectedAppRoute &&
+      activeUser &&
+      !activeUser.isDefault &&
+      (activeUser.emailConfirmed === false || activeUser.requiresEmailConfirmation)
+    ) {
+      routeKey = 'auth';
+      if (window.location.hash !== '#auth') {
+        window.location.hash = '#auth';
+        return;
+      }
+    }
+
     const route = appRoutes[routeKey];
     document.title = `${route.title} — GHIM PRO`;
 

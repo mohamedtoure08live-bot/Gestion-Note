@@ -4,13 +4,14 @@
  * resilient offline fallback, and strict role isolation for GHIM PRO teachers.
  */
 
-import { SupabaseManager } from './supabaseClient.js';
+import { SupabaseManager, SUPABASE_CONFIG } from './supabaseClient.js';
 import { db } from './db.js';
 
 const AUTH_KEYS = {
   CURRENT_USER: 'eps_auth_current_user_v2',
   SESSION: 'eps_auth_session_v2',
-  LOCAL_USERS: 'eps_auth_local_users_v2'
+  LOCAL_USERS: 'eps_auth_local_users_v2',
+  PROJECT_REF: 'eps_supabase_project_ref_v1'
 };
 
 export class AuthManager {
@@ -81,15 +82,35 @@ export class AuthManager {
    */
   static async init() {
     console.log("Initializing AuthManager...");
-    
-    // 1. Restore cached user session
+
+    // 0. Détecter un changement de base de données Supabase et purger les anciens caches locaux d'authentification
+    try {
+      const currentProjectUrl = SUPABASE_CONFIG?.url || '';
+      const storedProjectUrl = localStorage.getItem(AUTH_KEYS.PROJECT_REF);
+      if (currentProjectUrl && storedProjectUrl !== currentProjectUrl) {
+        console.log("Nouveau projet Supabase détecté : réinitialisation du cache local d'authentification.");
+        localStorage.removeItem(AUTH_KEYS.LOCAL_USERS);
+        localStorage.removeItem(AUTH_KEYS.CURRENT_USER);
+        localStorage.removeItem(AUTH_KEYS.SESSION);
+        localStorage.removeItem('eps_professeurs_v2');
+        localStorage.setItem(AUTH_KEYS.PROJECT_REF, currentProjectUrl);
+      }
+    } catch (e) {}
+
+    // 1. Restore cached user session (only if email is confirmed or default demo profile)
     try {
       const cachedUser = localStorage.getItem(AUTH_KEYS.CURRENT_USER);
       if (cachedUser) {
-        this.currentUser = JSON.parse(cachedUser);
+        const parsedUser = JSON.parse(cachedUser);
+        if (parsedUser && (parsedUser.isDefault || parsedUser.emailConfirmed !== false)) {
+          this.currentUser = parsedUser;
+        } else {
+          localStorage.removeItem(AUTH_KEYS.CURRENT_USER);
+          localStorage.removeItem(AUTH_KEYS.SESSION);
+        }
       }
       const cachedSession = localStorage.getItem(AUTH_KEYS.SESSION);
-      if (cachedSession) {
+      if (cachedSession && this.currentUser && !this.currentUser.isDefault) {
         this.session = JSON.parse(cachedSession);
       }
     } catch (e) {
@@ -98,15 +119,7 @@ export class AuthManager {
 
     // Default teacher if none exists yet
     if (!this.currentUser) {
-      this.currentUser = {
-        id: 'prof_default',
-        nom: 'Soro',
-        prenom: 'Abdoulaye',
-        email: 'soro.eps@education.ci',
-        etablissement: 'Lycée Moderne',
-        role: 'professeur',
-        isDefault: true
-      };
+      this.currentUser = this.getDefaultTeacher();
       this.saveLocalSession(this.currentUser, null);
     }
 
@@ -116,18 +129,31 @@ export class AuthManager {
       try {
         const { data: { session }, error } = await sb.auth.getSession();
         if (!error && session && session.user) {
-          const userMeta = session.user.user_metadata || {};
-          this.session = session;
-          this.currentUser = {
-            id: session.user.id,
-            nom: userMeta.nom || userMeta.full_name?.split(' ')[1] || 'Enseignant',
-            prenom: userMeta.prenom || userMeta.full_name?.split(' ')[0] || 'Professeur',
-            email: session.user.email,
-            etablissement: userMeta.etablissement || 'Établissement Scolaire',
-            role: userMeta.role || 'professeur',
-            isSupabase: true
-          };
-          this.saveLocalSession(this.currentUser, this.session);
+          const isConfirmed = !!(session.user.confirmed_at || session.user.email_confirmed_at);
+          const cleanEmail = (session.user.email || '').toLowerCase();
+          if (isConfirmed && !this.pendingVerifications.has(cleanEmail)) {
+            const userMeta = session.user.user_metadata || {};
+            this.session = session;
+            this.currentUser = {
+              id: session.user.id,
+              nom: userMeta.nom || userMeta.full_name?.split(' ')[1] || 'Enseignant',
+              prenom: userMeta.prenom || userMeta.full_name?.split(' ')[0] || 'Professeur',
+              email: session.user.email,
+              etablissement: userMeta.etablissement || 'Établissement Scolaire',
+              role: userMeta.role || 'professeur',
+              emailConfirmed: true,
+              requiresEmailConfirmation: false,
+              isSupabase: true
+            };
+            this.saveLocalSession(this.currentUser, this.session);
+          } else {
+            // Unconfirmed Supabase session must NOT grant access
+            this.session = null;
+            if (this.currentUser && !this.currentUser.isDefault) {
+              this.currentUser = this.getDefaultTeacher();
+              this.saveLocalSession(this.currentUser, null);
+            }
+          }
         }
 
         // Listen for live Supabase Auth state changes
@@ -150,6 +176,8 @@ export class AuthManager {
               email: newSession.user.email,
               etablissement: userMeta.etablissement || 'Établissement Scolaire',
               role: userMeta.role || 'professeur',
+              emailConfirmed: true,
+              requiresEmailConfirmation: false,
               isSupabase: true
             };
             this.saveLocalSession(this.currentUser, this.session);
@@ -190,7 +218,12 @@ export class AuthManager {
   }
 
   static isAuthenticated() {
-    return !!(this.currentUser && !this.currentUser.isDefault);
+    return !!(
+      this.currentUser &&
+      !this.currentUser.isDefault &&
+      this.currentUser.emailConfirmed !== false &&
+      !this.currentUser.requiresEmailConfirmation
+    );
   }
 
   static saveLocalSession(user, session) {
@@ -255,11 +288,6 @@ export class AuthManager {
         if (error) {
           // Gestion des messages d'erreur Supabase explicites en français
           if (error.message.includes("Invalid login credentials")) {
-            // Vérifier si un compte local hors-ligne correspond
-            const localUser = this.findLocalUser(cleanEmail, password);
-            if (localUser) {
-              return this.setLoggedInUser(localUser);
-            }
             throw new Error("Identifiants incorrects. Veuillez vérifier votre adresse e-mail et votre mot de passe.");
           } else if (error.message.includes("Email not confirmed")) {
             const unconfirmedErr = new Error("Votre adresse e-mail n'a pas encore été confirmée. Saisissez le code de vérification reçu.");
@@ -272,6 +300,13 @@ export class AuthManager {
         }
 
         if (data && data.user) {
+          const isConfirmed = !!(data.user.confirmed_at || data.user.email_confirmed_at);
+          if (!isConfirmed) {
+            const unconfirmedErr = new Error("Votre adresse e-mail n'a pas encore été confirmée. Saisissez le code de vérification reçu.");
+            unconfirmedErr.requiresOtpVerification = true;
+            unconfirmedErr.email = cleanEmail;
+            throw unconfirmedErr;
+          }
           const userMeta = data.user.user_metadata || {};
           const loggedUser = {
             id: data.user.id,
@@ -280,16 +315,25 @@ export class AuthManager {
             email: data.user.email,
             etablissement: userMeta.etablissement || 'Établissement Scolaire',
             role: userMeta.role || 'professeur',
+            emailConfirmed: true,
+            requiresEmailConfirmation: false,
             isSupabase: true
           };
           this.session = data.session;
+          await this.ensureTeacherProfile(loggedUser);
           return this.setLoggedInUser(loggedUser);
         }
       } catch (err) {
-        // En cas d'erreur réseau ou autre, essayer le fallback local
-        if (!err.message.includes("Identifiants incorrects") && !err.message.includes("Email not confirmed")) {
+        // En cas d'erreur réseau uniquement, essayer le fallback local confirmé
+        if (!err.requiresOtpVerification && !err.message.includes("Identifiants incorrects") && !err.message.includes("Email not confirmed")) {
           const localUser = this.findLocalUser(cleanEmail, password);
           if (localUser) {
+            if (localUser.emailConfirmed === false || localUser.requiresEmailConfirmation) {
+              const unconfirmedErr = new Error("Votre adresse e-mail n'a pas encore été confirmée. Saisissez le code de vérification reçu.");
+              unconfirmedErr.requiresOtpVerification = true;
+              unconfirmedErr.email = cleanEmail;
+              throw unconfirmedErr;
+            }
             return this.setLoggedInUser(localUser);
           }
         }
@@ -300,6 +344,12 @@ export class AuthManager {
     // 2. Fallback local si Supabase non connecté
     const localUser = this.findLocalUser(cleanEmail, password);
     if (localUser) {
+      if (localUser.emailConfirmed === false || localUser.requiresEmailConfirmation) {
+        const unconfirmedErr = new Error("Votre adresse e-mail n'a pas encore été confirmée. Saisissez le code de vérification reçu.");
+        unconfirmedErr.requiresOtpVerification = true;
+        unconfirmedErr.email = cleanEmail;
+        throw unconfirmedErr;
+      }
       return this.setLoggedInUser(localUser);
     }
 
@@ -460,42 +510,130 @@ export class AuthManager {
   }
 
   /**
-   * Vérifie si une adresse e-mail est déjà utilisée (Anti-Doublon strict)
+   * Détermine l'état exact d'une adresse e-mail vis-à-vis de la base Supabase active (4 cas)
+   * @param {string} email
+   * @returns {Promise<{ exists: boolean, status: 'available'|'exists_confirmed'|'exists_unconfirmed'|'profile_without_auth'|'auth_without_profile'|'invalid', message?: string }>}
    */
-  static async checkEmailExists(email) {
-    if (!email) return false;
+  static async checkAccountStatus(email) {
+    if (!email || !email.trim()) {
+      return { exists: false, status: 'invalid' };
+    }
     const cleanEmail = email.trim().toLowerCase();
 
-    // 1. Vérification dans le compte démo
-    if (cleanEmail === 'soro.eps@education.ci') return true;
+    // 1. Compte de démonstration intégré
+    if (cleanEmail === 'soro.eps@education.ci') {
+      return {
+        exists: true,
+        status: 'exists_confirmed',
+        message: "Cette adresse e-mail est réservée au compte de démonstration."
+      };
+    }
 
-    // 2. Vérification dans le stockage local des utilisateurs
-    try {
-      const localUsers = JSON.parse(localStorage.getItem(AUTH_KEYS.LOCAL_USERS) || '[]');
-      if (localUsers.some(u => u.email && u.email.trim().toLowerCase() === cleanEmail)) {
-        return true;
-      }
-    } catch (e) {}
-
-    // 3. Vérification dans le registre db.professeurs
-    try {
-      if (typeof db !== 'undefined' && db.getProfesseurByEmail) {
-        if (db.getProfesseurByEmail(cleanEmail)) return true;
-      }
-    } catch (e) {}
-
-    // 4. Vérification dans Supabase si connecté
+    // 2. Lorsque Supabase est connecté : la nouvelle base Supabase est la source de vérité unique
+    // (on ignore les anciens comptes éventuellement restés dans localStorage d'une ancienne base)
     const sb = SupabaseManager.getClient();
-    if (sb) {
+    if (sb && sb.auth && typeof sb.rpc === 'function') {
       try {
-        const { data, error } = await sb.from('professeurs').select('id, email').eq('email', cleanEmail).limit(1);
-        if (!error && data && data.length > 0) {
-          return true;
+        const { data: statusCode, error } = await sb.rpc('check_account_status', { p_email: cleanEmail });
+        if (!error && statusCode) {
+          switch (statusCode) {
+            case 'available':
+              return { exists: false, status: 'available' };
+            case 'exists_confirmed':
+              return {
+                exists: true,
+                status: 'exists_confirmed',
+                message: "Cette adresse e-mail est déjà associée à un compte. Connectez-vous ou utilisez la procédure de récupération de mot de passe."
+              };
+            case 'exists_unconfirmed':
+              return {
+                exists: true,
+                status: 'exists_unconfirmed',
+                message: "Un compte existe déjà pour cette adresse e-mail mais n'est pas encore confirmé. Connectez-vous pour saisir ou renvoyer votre code OTP à 6 chiffres."
+              };
+            case 'profile_without_auth':
+              return {
+                exists: true,
+                status: 'profile_without_auth',
+                message: "Un ancien profil enseignant existe déjà pour cette adresse sans compte d'authentification actif. Contactez l'administrateur ou utilisez une procédure de régularisation sans créer de doublon."
+              };
+            case 'auth_without_profile':
+              return {
+                exists: true,
+                status: 'auth_without_profile',
+                message: "Votre compte d'authentification existe déjà (profil en cours de synchronisation). Connectez-vous avec votre mot de passe pour récupérer automatiquement votre profil."
+              };
+          }
+        }
+      } catch (e) {
+        console.warn("check_account_status RPC notice:", e);
+      }
+    }
+
+    // 3. Fallback hors-ligne (uniquement si Supabase n'est pas connecté, ex: tests locaux / mode autonome)
+    if (!(sb && sb.auth)) {
+      try {
+        const localUsers = JSON.parse(localStorage.getItem(AUTH_KEYS.LOCAL_USERS) || '[]');
+        const foundLocal = localUsers.find(u => u.email && u.email.trim().toLowerCase() === cleanEmail);
+        if (foundLocal) {
+          return {
+            exists: true,
+            status: foundLocal.emailConfirmed === false ? 'exists_unconfirmed' : 'exists_confirmed',
+            message: "Cette adresse e-mail est déjà associée à un compte. Connectez-vous ou utilisez la procédure de récupération de mot de passe."
+          };
+        }
+      } catch (e) {}
+
+      try {
+        if (typeof db !== 'undefined' && db.getProfesseurByEmail && db.getProfesseurByEmail(cleanEmail)) {
+          return {
+            exists: true,
+            status: 'profile_without_auth',
+            message: "Cette adresse e-mail est déjà associée à un compte."
+          };
         }
       } catch (e) {}
     }
 
-    return false;
+    return { exists: false, status: 'available' };
+  }
+
+  /**
+   * Vérifie si une adresse e-mail est déjà utilisée (Anti-Doublon strict)
+   */
+  static async checkEmailExists(email) {
+    const res = await this.checkAccountStatus(email);
+    return res.exists;
+  }
+
+  /**
+   * Cas 4 : Récupère ou crée automatiquement le profil manquant dans public.professeurs
+   * lorsqu'un compte Supabase Auth confirmé existe sans profil associé.
+   */
+  static async ensureTeacherProfile(user) {
+    if (!user || !user.id || user.isDefault) return;
+    const sb = SupabaseManager.getClient();
+    if (!sb) return;
+    try {
+      const { data: existing, error } = await sb
+        .from('professeurs')
+        .select('id')
+        .eq('id', user.id)
+        .limit(1);
+      if (!error && (!existing || existing.length === 0)) {
+        await sb.from('professeurs').insert({
+          id: user.id,
+          nom: user.nom || 'Enseignant',
+          prenom: user.prenom || 'Professeur',
+          email: (user.email || '').trim().toLowerCase(),
+          etablissement: user.etablissement || 'Établissement Scolaire',
+          telephone: user.telephone || null,
+          role: 'professeur'
+        });
+      }
+    } catch (e) {
+      console.warn("ensureTeacherProfile notice:", e);
+    }
   }
 
   /**
@@ -519,10 +657,10 @@ export class AuthManager {
     this.inFlightRegistrations.add(cleanEmail);
 
     try {
-      // 3. Vérification d'unicité (Anti-doublon strict multi-niveaux)
-      const alreadyExists = await this.checkEmailExists(cleanEmail);
-      if (alreadyExists) {
-        throw new Error("Cette adresse e-mail est déjà associée à un compte. Connectez-vous ou utilisez la procédure de récupération de mot de passe.");
+      // 3. Vérification d'unicité et d'état du compte sur la base active (4 cas)
+      const accountStatus = await this.checkAccountStatus(cleanEmail);
+      if (accountStatus.exists) {
+        throw new Error(accountStatus.message || "Cette adresse e-mail est déjà associée à un compte. Connectez-vous ou utilisez la procédure de récupération de mot de passe.");
       }
 
       const sb = SupabaseManager.getClient();
@@ -565,12 +703,10 @@ export class AuthManager {
 
       if (sb && sb.auth) {
         try {
-          const origin = (typeof window !== 'undefined' && window.location) ? window.location.origin : 'http://localhost:3000';
           const { data, error } = await sb.auth.signUp({
             email: cleanEmail,
             password: password,
             options: {
-              emailRedirectTo: `${origin}/#login`,
               data: {
                 nom,
                 prenom,
@@ -597,6 +733,10 @@ export class AuthManager {
           } else if (data && data.user) {
             userId = data.user.id;
             supabaseRegistered = true;
+            // Garantir qu'aucune session non confirmée ne reste active après signUp
+            if (data.session && !(data.user.confirmed_at || data.user.email_confirmed_at)) {
+              try { await sb.auth.signOut(); } catch (_) {}
+            }
           }
         } catch (err) {
           if (err.message.includes("déjà associée à un compte") || err.message.includes("invalide")) {
@@ -671,66 +811,66 @@ export class AuthManager {
 
     // 1. Validation native Supabase Auth (Production & Live Backend)
     if (sb && sb.auth) {
-      try {
-        let { data, error } = await sb.auth.verifyOtp({
+      let { data, error } = await sb.auth.verifyOtp({
+        email: cleanEmail,
+        token: cleanCode,
+        type: 'signup'
+      });
+
+      if (error && (error.message.includes("Token has expired") || error.message.includes("otp_expired"))) {
+        // Fallback test si le type enregistré est 'email'
+        const retry = await sb.auth.verifyOtp({
           email: cleanEmail,
           token: cleanCode,
-          type: 'signup'
+          type: 'email'
         });
+        if (!retry.error) {
+          data = retry.data;
+          error = null;
+        }
+      }
 
-        if (error && (error.message.includes("Token has expired") || error.message.includes("otp_expired"))) {
-          // Fallback test si le type enregistré est 'email'
-          const retry = await sb.auth.verifyOtp({
-            email: cleanEmail,
-            token: cleanCode,
-            type: 'email'
-          });
-          if (!retry.error) {
-            data = retry.data;
-            error = null;
-          }
+      if (error) {
+        const msg = (error.message || '').toLowerCase();
+        if (msg.includes("expired") || msg.includes("otp_expired")) {
+          throw new Error("Ce code a expiré. Demandez un nouveau code pour continuer.");
+        } else if (msg.includes("invalid") || msg.includes("incorrect") || msg.includes("token")) {
+          throw new Error("Le code saisi est incorrect. Vérifiez votre e-mail et réessayez.");
+        } else if (msg.includes("rate limit") || msg.includes("too many requests")) {
+          throw new Error("Trop de tentatives. Veuillez patienter avant de réessayer ou demander un nouveau code.");
+        } else {
+          throw new Error(this.formatUserError(error.message));
         }
+      }
 
-        if (error) {
-          const msg = error.message.toLowerCase();
-          if (msg.includes("expired") || msg.includes("otp_expired")) {
-            throw new Error("Ce code a expiré. Demandez un nouveau code pour continuer.");
-          } else if (msg.includes("invalid") || msg.includes("incorrect")) {
-            throw new Error("Le code saisi est incorrect. Vérifiez votre e-mail et réessayez.");
-          } else if (msg.includes("rate limit") || msg.includes("too many requests")) {
-            throw new Error("Trop de tentatives. Veuillez patienter avant de réessayer ou demander un nouveau code.");
-          } else {
-            throw new Error(error.message);
-          }
+      if (data && data.user) {
+        const isConfirmed = !!(data.user.confirmed_at || data.user.email_confirmed_at || data.session);
+        if (!isConfirmed) {
+          throw new Error("La confirmation de votre adresse e-mail n'a pas encore été validée. Vérifiez le code reçu.");
         }
-
-        if (data && data.user) {
-          isSupabaseVerified = true;
-          this.session = data.session;
-          const userMeta = data.user.user_metadata || {};
-          verifiedUser = {
-            id: data.user.id,
-            nom: userMeta.nom || 'Enseignant',
-            prenom: userMeta.prenom || 'Professeur',
-            email: data.user.email,
-            etablissement: userMeta.etablissement || 'Établissement Scolaire',
-            telephone: userMeta.telephone || '',
-            role: userMeta.role || 'professeur',
-            isSupabase: true,
-            emailConfirmed: true,
-            requiresEmailConfirmation: false
-          };
-        }
-      } catch (err) {
-        if (err.message.includes("incorrect") || err.message.includes("expiré") || err.message.includes("Trop de tentatives")) {
-          throw err;
-        }
-        console.warn("Supabase verifyOtp notice:", err);
+        isSupabaseVerified = true;
+        this.pendingVerifications.delete(cleanEmail);
+        this.session = data.session;
+        const userMeta = data.user.user_metadata || {};
+        verifiedUser = {
+          id: data.user.id,
+          nom: userMeta.nom || 'Enseignant',
+          prenom: userMeta.prenom || 'Professeur',
+          email: data.user.email,
+          etablissement: userMeta.etablissement || 'Établissement Scolaire',
+          telephone: userMeta.telephone || '',
+          role: userMeta.role || 'professeur',
+          isSupabase: true,
+          emailConfirmed: true,
+          requiresEmailConfirmation: false
+        };
+      } else {
+        throw new Error("Échec de la validation du code. Vérifiez le code reçu et réessayez.");
       }
     }
 
-    // 2. Validation sécurisée en mode résilient / local
-    if (!isSupabaseVerified) {
+    // 2. Validation sécurisée en mode résilient / local (uniquement hors-ligne sans client Supabase)
+    if (!isSupabaseVerified && !(sb && sb.auth)) {
       const pending = this.pendingVerifications.get(cleanEmail);
       if (!pending) {
         throw new Error("Ce code a expiré. Demandez un nouveau code pour continuer.");
@@ -787,6 +927,7 @@ export class AuthManager {
     }
 
     if (verifiedUser) {
+      await this.ensureTeacherProfile(verifiedUser);
       this.saveLocalUser(verifiedUser);
       if (typeof db !== 'undefined' && db.setCurrentProfesseur) {
         db.setCurrentProfesseur(verifiedUser.id, verifiedUser);

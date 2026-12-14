@@ -280,6 +280,22 @@ async function runSecuredRegistrationTests() {
   await AuthManager.logout();
   assert(AuthManager.isAuthenticated() === false, "Déconnexion préalable effectuée");
 
+  // Un compte non confirmé par OTP ne doit pas pouvoir se connecter
+  let unconfirmedLoginBlocked = false;
+  try {
+    await AuthManager.login("traore.amara@lycee.ci", "MotDePasseTraore1!");
+  } catch (err) {
+    unconfirmedLoginBlocked = !!(err.requiresOtpVerification);
+  }
+  assert(unconfirmedLoginBlocked, "Un compte non confirmé par OTP ne peut pas se connecter");
+
+  // Validation OTP de M. Traoré et Mme Diop avant connexion
+  const pendingTraore = AuthManager.getPendingVerification("traore.amara@lycee.ci");
+  if (pendingTraore) await AuthManager.verifyOtp("traore.amara@lycee.ci", pendingTraore._testCode);
+  const pendingDiop = AuthManager.getPendingVerification("diop.aminata@college.sn");
+  if (pendingDiop) await AuthManager.verifyOtp("diop.aminata@college.sn", pendingDiop._testCode);
+  await AuthManager.logout();
+
   const loggedTraore = await AuthManager.login("traore.amara@lycee.ci", "MotDePasseTraore1!");
   assert(loggedTraore && loggedTraore.id === teacherTraore.id, "Connexion réussie : le professeur accède à son compte");
   assert(AuthManager.isAuthenticated() === true, "Session professeur marquée authentifiée");
