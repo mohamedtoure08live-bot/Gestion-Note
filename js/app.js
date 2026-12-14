@@ -164,7 +164,7 @@ class App {
           }
         }
       }
-      document.title = "GHIM PRO | EPS Notation & Barèmes";
+      document.title = "GNIHM PRO | EPS Notation & Barèmes";
       return;
     }
 
@@ -189,7 +189,7 @@ class App {
     }
 
     const route = appRoutes[routeKey];
-    document.title = `${route.title} — GHIM PRO`;
+    document.title = `${route.title} — GNIHM PRO`;
 
     // Hide Landing Page, Show App Framework
     if (landingContainer) landingContainer.style.display = 'none';
